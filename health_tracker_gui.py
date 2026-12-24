@@ -1,324 +1,682 @@
 #!/usr/bin/env python3
+
 """
-Advanced Health Tracker - GUI version (Tkinter)
+Personal Health Tracker - GUI Version
+
 Features:
-- Inputs: Name, Age, Gender, Height (cm/m), Weight, Activity Level
-- Calculates: BMI, Category, BMR, TDEE, Water intake
-- Save entry to data/health_history.csv
-- View history in a table
-- Optional: Show BMI trend chart if matplotlib installed
+- User-friendly interface
+- BMI calculation
+- BMR calculation
+- Daily calorie estimation
+- Water intake estimate
+- Input validation
+- Save and view health history
+- BMI trend chart
 """
 
 import os
 import csv
+import math
 from datetime import datetime
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-# Try optional matplotlib for charting
 try:
     import matplotlib.pyplot as plt
     MATPLOTLIB_OK = True
-except Exception:
+except ImportError:
     MATPLOTLIB_OK = False
 
-DATA_DIR = "data"
-CSV_PATH = os.path.join(DATA_DIR, "health_history.csv")
 
-ACTIVITY_LEVELS = {
-    "Sedentary (little/no exercise)": 1.2,
-    "Light (1–3 days/wk)": 1.375,
-    "Moderate (3–5 days/wk)": 1.55,
-    "Active (6–7 days/wk)": 1.725,
-    "Very Active (hard exercise)": 1.9,
-}
+DATA_FOLDER = "data"
+HISTORY_FILE = os.path.join(DATA_FOLDER, "health_history.csv")
 
-CATEGORIES = [
-    ("Underweight", 0, 18.5),
-    ("Normal weight", 18.5, 25),
-    ("Overweight", 25, 30),
-    ("Obese", 30, float("inf")),
+FIELDS = [
+    "date",
+    "name",
+    "age",
+    "gender_basis",
+    "height_cm",
+    "weight_kg",
+    "bmi",
+    "bmi_category",
+    "bmr",
+    "tdee",
+    "water_liters",
+    "activity_level"
 ]
 
-def ensure_data_dir():
-    os.makedirs(DATA_DIR, exist_ok=True)
+ACTIVITY_LEVELS = {
+    "Sedentary": 1.2,
+    "Lightly Active": 1.375,
+    "Moderately Active": 1.55,
+    "Very Active": 1.725,
+    "Extra Active": 1.9
+}
 
-def cm_to_m(cm):
-    return cm / 100.0
 
-def calculate_bmi(weight_kg: float, height_m: float) -> float:
-    if height_m <= 0:
-        raise ValueError("Height must be > 0")
-    return weight_kg / (height_m ** 2)
+def create_data_folder():
+    os.makedirs(DATA_FOLDER, exist_ok=True)
 
-def bmi_category(bmi: float) -> str:
-    for label, lo, hi in CATEGORIES:
-        if lo <= bmi < hi:
-            return label
-    return "Unknown"
 
-def calculate_bmr(gender: str, weight_kg: float, height_cm: float, age: int) -> float:
-    # Mifflin-St Jeor
-    if gender.strip().lower().startswith("m"):
-        return 10 * weight_kg + 6.25 * height_cm - 5 * age + 5
-    else:
-        return 10 * weight_kg + 6.25 * height_cm - 5 * age - 161
+def calculate_bmi(weight, height_cm):
+    height_m = height_cm / 100
+    return weight / (height_m ** 2)
 
-def tdee_from_bmr(bmr: float, activity_multiplier: float) -> float:
-    return bmr * activity_multiplier
 
-def water_intake_liters(weight_kg: float) -> float:
-    return weight_kg * 0.035
+def get_bmi_category(bmi):
+    if bmi < 18.5:
+        return "Underweight"
+    elif bmi < 25:
+        return "Normal weight"
+    elif bmi < 30:
+        return "Overweight"
+    return "Obesity range"
+
+
+def calculate_bmr(weight, height, age, gender):
+    if gender == "Male":
+        return (
+            10 * weight
+            + 6.25 * height
+            - 5 * age
+            + 5
+        )
+
+    return (
+        10 * weight
+        + 6.25 * height
+        - 5 * age
+        - 161
+    )
+
+
+def calculate_tdee(bmr, activity):
+    return bmr * activity
+
+
+def estimate_water(weight):
+    return weight * 0.035
+
+
+def validate_number(value, label, minimum, maximum):
+    try:
+        number = float(value)
+
+        if not math.isfinite(number):
+            raise ValueError
+
+        if not minimum <= number <= maximum:
+            raise ValueError(
+                f"{label} must be between {minimum} and {maximum}."
+            )
+
+        return number
+
+    except ValueError:
+        raise ValueError(
+            f"Please enter a valid {label} "
+            f"between {minimum} and {maximum}."
+        )
+
+
+def read_history():
+    if not os.path.exists(HISTORY_FILE):
+        return []
+
+    with open(
+        HISTORY_FILE,
+        "r",
+        newline="",
+        encoding="utf-8"
+    ) as file:
+
+        reader = csv.DictReader(file)
+
+        if not reader.fieldnames or not set(FIELDS).issubset(reader.fieldnames):
+            raise ValueError(
+                "Your existing health history uses an older format. "
+                "Please back up the old CSV and rename it to "
+                "health_history_old.csv before starting a new history."
+            )
+
+        return list(reader)
+
+
+def save_history(record):
+    create_data_folder()
+
+    file_exists = os.path.exists(HISTORY_FILE)
+
+    if file_exists and os.path.getsize(HISTORY_FILE) > 0:
+        read_history()
+
+    with open(
+        HISTORY_FILE,
+        "a",
+        newline="",
+        encoding="utf-8"
+    ) as file:
+
+        writer = csv.DictWriter(
+            file,
+            fieldnames=FIELDS
+        )
+
+        if not file_exists or os.path.getsize(HISTORY_FILE) == 0:
+            writer.writeheader()
+
+        writer.writerow(record)
+
 
 class HealthTrackerApp(tk.Tk):
+
     def __init__(self):
         super().__init__()
-        self.title("🏥 Health Tracker")
-        self.geometry("760x560")
-        self.resizable(False, False)
-        self._build_ui()
 
-    def _build_ui(self):
-        pad = 10
-        header = ttk.Label(self, text="Health Tracker", font=("Segoe UI", 18, "bold"))
-        header.pack(pady=(8,6))
+        self.title("Personal Health Tracker")
+        self.geometry("850x650")
+        self.minsize(800, 600)
 
-        main = ttk.Frame(self, padding=pad)
-        main.pack(fill="both", expand=True)
+        self.last_record = None
 
-        form = ttk.LabelFrame(main, text="Enter Details", padding=pad)
-        results = ttk.LabelFrame(main, text="Results", padding=pad)
-        form.grid(row=0, column=0, sticky="nsew", padx=(0,8), pady=8)
-        results.grid(row=0, column=1, sticky="nsew", pady=8)
+        self.create_variables()
+        self.build_interface()
 
-        main.columnconfigure(0, weight=1)
-        main.columnconfigure(1, weight=1)
+    def create_variables(self):
 
-        # Form variables
         self.name_var = tk.StringVar()
         self.age_var = tk.StringVar()
         self.gender_var = tk.StringVar(value="Female")
         self.height_var = tk.StringVar()
-        self.height_unit_var = tk.StringVar(value="cm")
         self.weight_var = tk.StringVar()
-        self.activity_var = tk.StringVar(value=list(ACTIVITY_LEVELS.keys())[1])
 
-        # Form layout
-        r = 0
-        ttk.Label(form, text="Name").grid(row=r, column=0, sticky="w")
-        ttk.Entry(form, textvariable=self.name_var, width=30).grid(row=r, column=1, sticky="ew")
-        r += 1
+        self.activity_var = tk.StringVar(
+            value="Lightly Active"
+        )
 
-        ttk.Label(form, text="Age (years)").grid(row=r, column=0, sticky="w")
-        ttk.Entry(form, textvariable=self.age_var, width=10).grid(row=r, column=1, sticky="w")
-        r += 1
+        self.status_var = tk.StringVar(
+            value="Enter your details to get started."
+        )
 
-        ttk.Label(form, text="Gender").grid(row=r, column=0, sticky="w")
-        ttk.Combobox(form, textvariable=self.gender_var, values=["Female", "Male"], state="readonly", width=12).grid(row=r, column=1, sticky="w")
-        r += 1
+    def build_interface(self):
 
-        ttk.Label(form, text="Height").grid(row=r, column=0, sticky="w")
-        hf = ttk.Frame(form)
-        hf.grid(row=r, column=1, sticky="w")
-        ttk.Entry(hf, textvariable=self.height_var, width=10).pack(side="left")
-        ttk.Combobox(hf, textvariable=self.height_unit_var, values=["cm", "m"], state="readonly", width=5).pack(side="left", padx=(6,0))
-        r += 1
+        heading = ttk.Label(
+            self,
+            text="Personal Health Tracker",
+            font=("Segoe UI", 22, "bold")
+        )
 
-        ttk.Label(form, text="Weight (kg)").grid(row=r, column=0, sticky="w")
-        ttk.Entry(form, textvariable=self.weight_var, width=10).grid(row=r, column=1, sticky="w")
-        r += 1
+        heading.pack(pady=(18, 4))
 
-        ttk.Label(form, text="Activity Level").grid(row=r, column=0, sticky="w")
-        ttk.Combobox(form, textvariable=self.activity_var, values=list(ACTIVITY_LEVELS.keys()), state="readonly", width=28).grid(row=r, column=1, sticky="w")
-        r += 1
+        subtitle = ttk.Label(
+            self,
+            text="Understand your health with simple estimates."
+        )
 
-        btn_frame = ttk.Frame(form)
-        btn_frame.grid(row=r, column=0, columnspan=2, pady=(10,0), sticky="w")
-        ttk.Button(btn_frame, text="Calculate", command=self.on_calculate).pack(side="left", padx=(0,6))
-        ttk.Button(btn_frame, text="Save Entry", command=self.on_save).pack(side="left", padx=(0,6))
-        ttk.Button(btn_frame, text="View History", command=self.on_view_history).pack(side="left", padx=(0,6))
-        self.chart_btn = ttk.Button(btn_frame, text="Show BMI Chart", command=self.on_show_chart)
-        if not MATPLOTLIB_OK:
-            self.chart_btn.state(["disabled"])
-        self.chart_btn.pack(side="left", padx=(0,6))
-        ttk.Button(btn_frame, text="Clear", command=self.on_clear).pack(side="left")
+        subtitle.pack(pady=(0, 15))
 
-        # Results text
-        self.result_text = tk.Text(results, height=20, wrap="word", font=("Segoe UI", 10))
+        container = ttk.Frame(self, padding=15)
+        container.pack(fill="both", expand=True)
+
+        form = ttk.LabelFrame(
+            container,
+            text="Personal Details",
+            padding=15
+        )
+
+        form.pack(fill="x", pady=5)
+
+        self.add_field(form, "Name (optional)", self.name_var, 0)
+
+        self.add_field(form, "Age (20-120)", self.age_var, 1)
+
+        ttk.Label(form, text="BMR formula").grid(
+            row=2, column=0, sticky="w", pady=7
+        )
+
+        ttk.Combobox(
+            form,
+            textvariable=self.gender_var,
+            values=["Female", "Male"],
+            state="readonly",
+            width=25
+        ).grid(row=2, column=1, sticky="w", pady=7)
+
+        self.add_field(
+            form,
+            "Height in cm (100-250)",
+            self.height_var,
+            3
+        )
+
+        self.add_field(
+            form,
+            "Weight in kg (20-300)",
+            self.weight_var,
+            4
+        )
+
+        ttk.Label(form, text="Activity Level").grid(
+            row=5, column=0, sticky="w", pady=7
+        )
+
+        ttk.Combobox(
+            form,
+            textvariable=self.activity_var,
+            values=list(ACTIVITY_LEVELS.keys()),
+            state="readonly",
+            width=25
+        ).grid(row=5, column=1, sticky="w", pady=7)
+
+        buttons = ttk.Frame(container)
+        buttons.pack(pady=15)
+
+        ttk.Button(
+            buttons,
+            text="Calculate",
+            command=self.calculate
+        ).pack(side="left", padx=5)
+
+        ttk.Button(
+            buttons,
+            text="Save Record",
+            command=self.save_record
+        ).pack(side="left", padx=5)
+
+        ttk.Button(
+            buttons,
+            text="View History",
+            command=self.view_history
+        ).pack(side="left", padx=5)
+
+        ttk.Button(
+            buttons,
+            text="BMI Chart",
+            command=self.show_chart
+        ).pack(side="left", padx=5)
+
+        ttk.Button(
+            buttons,
+            text="Clear",
+            command=self.clear_form
+        ).pack(side="left", padx=5)
+
+        results = ttk.LabelFrame(
+            container,
+            text="Your Health Summary",
+            padding=12
+        )
+
+        results.pack(fill="both", expand=True, pady=5)
+
+        self.result_text = tk.Text(
+            results,
+            height=12,
+            wrap="word",
+            font=("Segoe UI", 11),
+            padx=10,
+            pady=10
+        )
+
         self.result_text.pack(fill="both", expand=True)
 
-        self.status = ttk.Label(self, text="Fill the form and click Calculate.", anchor="w")
-        self.status.pack(fill="x", padx=pad, pady=(0,8))
+        status = ttk.Label(
+            self,
+            textvariable=self.status_var,
+            anchor="w"
+        )
 
-    def _parse_inputs(self):
+        status.pack(fill="x", padx=15, pady=10)
+
+    def add_field(self, parent, label, variable, row):
+
+        ttk.Label(
+            parent,
+            text=label
+        ).grid(
+            row=row,
+            column=0,
+            sticky="w",
+            pady=7
+        )
+
+        ttk.Entry(
+            parent,
+            textvariable=variable,
+            width=28
+        ).grid(
+            row=row,
+            column=1,
+            sticky="w",
+            pady=7
+        )
+
+    def get_user_details(self):
+
+        age = validate_number(
+            self.age_var.get(),
+            "age",
+            20,
+            120
+        )
+
+        height = validate_number(
+            self.height_var.get(),
+            "height",
+            100,
+            250
+        )
+
+        weight = validate_number(
+            self.weight_var.get(),
+            "weight",
+            20,
+            300
+        )
+
+        return {
+            "name": self.name_var.get().strip(),
+            "age": int(age),
+            "gender": self.gender_var.get(),
+            "height": height,
+            "weight": weight,
+            "activity": self.activity_var.get()
+        }
+
+    def calculate(self):
+
         try:
-            age = int(self.age_var.get())
-        except Exception:
-            raise ValueError("Enter valid integer for Age.")
+            details = self.get_user_details()
 
-        try:
-            height_val = float(self.height_var.get())
-        except Exception:
-            raise ValueError("Enter valid number for Height.")
-
-        unit = self.height_unit_var.get()
-        if unit == "cm":
-            height_m = cm_to_m(height_val)
-            height_cm = height_val
-        else:
-            height_m = height_val
-            height_cm = height_val * 100
-
-        try:
-            weight = float(self.weight_var.get())
-        except Exception:
-            raise ValueError("Enter valid number for Weight.")
-
-        gender = self.gender_var.get()
-        activity_multiplier = ACTIVITY_LEVELS[self.activity_var.get()]
-        name = self.name_var.get().strip()
-
-        if age <= 0 or height_m <= 0 or weight <= 0:
-            raise ValueError("Age, Height and Weight must be > 0")
-
-        return name, age, gender, height_m, height_cm, weight, activity_multiplier
-
-    def on_calculate(self):
-        try:
-            name, age, gender, height_m, height_cm, weight, activity = self._parse_inputs()
-        except Exception as e:
-            messagebox.showerror("Invalid Input", str(e))
+        except ValueError as error:
+            messagebox.showerror(
+                "Check Your Details",
+                str(error)
+            )
             return
 
-        bmi = calculate_bmi(weight, height_m)
-        cat = bmi_category(bmi)
-        bmr = calculate_bmr(gender, weight, height_cm, age)
-        tdee = tdee_from_bmr(bmr, activity)
-        water_l = water_intake_liters(weight)
+        bmi = calculate_bmi(
+            details["weight"],
+            details["height"]
+        )
 
-        self._show_results(name, age, gender, height_cm, weight, bmi, cat, bmr, tdee, water_l)
-        self.status.config(text="Calculated. Click Save Entry to save.")
+        category = get_bmi_category(bmi)
 
-    def _show_results(self, name, age, gender, height_cm, weight, bmi, cat, bmr, tdee, water_l):
-        self.result_text.delete("1.0", "end")
-        lines = []
-        if name:
-            lines.append(f"Name: {name}")
-        lines.extend([
-            f"Age: {age} years",
-            f"Gender: {gender}",
-            f"Height: {height_cm:.1f} cm",
-            f"Weight: {weight:.1f} kg",
-            "",
-            f"BMI: {bmi:.2f} ({cat})",
-            f"BMR (Mifflin–St Jeor): {bmr:.0f} kcal/day",
-            f"Estimated Daily Calories (TDEE): {tdee:.0f} kcal/day",
-            f"Recommended Water Intake: {water_l:.2f} L/day",
-        ])
-        self.result_text.insert("1.0", "\n".join(lines))
+        bmr = calculate_bmr(
+            details["weight"],
+            details["height"],
+            details["age"],
+            details["gender"]
+        )
 
-    def on_clear(self):
+        tdee = calculate_tdee(
+            bmr,
+            ACTIVITY_LEVELS[details["activity"]]
+        )
+
+        water = estimate_water(details["weight"])
+
+        self.last_record = {
+            "date": datetime.now().strftime(
+                "%Y-%m-%d %H:%M:%S"
+            ),
+            "name": details["name"],
+            "age": details["age"],
+            "gender_basis": details["gender"],
+            "height_cm": round(details["height"], 1),
+            "weight_kg": round(details["weight"], 1),
+            "bmi": round(bmi, 2),
+            "bmi_category": category,
+            "bmr": round(bmr, 2),
+            "tdee": round(tdee, 2),
+            "water_liters": round(water, 2),
+            "activity_level": details["activity"]
+        }
+
+        self.result_text.delete("1.0", tk.END)
+
+        summary = f"""
+Hello {details['name'] or 'there'}!
+
+Here is your health summary:
+
+Age: {details['age']} years
+Height: {details['height']} cm
+Weight: {details['weight']} kg
+
+BMI: {bmi:.2f}
+BMI Category: {category}
+
+Estimated BMR: {bmr:.0f} kcal/day
+Estimated Daily Energy Needs: {tdee:.0f} kcal/day
+
+Approximate Water Estimate: {water:.2f} litres/day
+
+Activity Level: {details['activity']}
+
+IMPORTANT:
+BMI is a screening measure, not a diagnosis.
+Calorie and water figures are estimates.
+Individual needs may vary.
+"""
+
+        self.result_text.insert(
+            tk.END,
+            summary.strip()
+        )
+
+        self.status_var.set(
+            "Calculation complete. You can now save your record."
+        )
+
+    def save_record(self):
+
+        if self.last_record is None:
+            messagebox.showwarning(
+                "No Calculation",
+                "Please calculate your health details first."
+            )
+            return
+
+        try:
+            current_details = self.get_user_details()
+
+            expected = self.last_record
+
+            if (
+                current_details["name"] != expected["name"]
+                or current_details["age"] != expected["age"]
+                or current_details["gender"] != expected["gender_basis"]
+                or current_details["height"] != expected["height_cm"]
+                or current_details["weight"] != expected["weight_kg"]
+                or current_details["activity"] != expected["activity_level"]
+            ):
+                messagebox.showwarning(
+                    "Details Changed",
+                    "Your details have changed. Please calculate again before saving."
+                )
+                self.last_record = None
+                return
+
+            save_history(self.last_record)
+
+            messagebox.showinfo(
+                "Success",
+                "Your health record has been saved successfully!"
+            )
+
+            self.status_var.set(
+                "Health record saved successfully."
+            )
+
+        except (OSError, ValueError, csv.Error) as error:
+            messagebox.showerror(
+                "Save Error",
+                str(error)
+            )
+
+    def view_history(self):
+
+        try:
+            records = read_history()
+
+        except (OSError, ValueError, csv.Error) as error:
+            messagebox.showerror(
+                "History Error",
+                str(error)
+            )
+            return
+
+        if not records:
+            messagebox.showinfo(
+                "No History",
+                "No saved records found yet."
+            )
+            return
+
+        window = tk.Toplevel(self)
+        window.title("Health History")
+        window.geometry("950x400")
+
+        columns = (
+            "date",
+            "name",
+            "weight_kg",
+            "bmi",
+            "bmi_category",
+            "tdee"
+        )
+
+        table = ttk.Treeview(
+            window,
+            columns=columns,
+            show="headings"
+        )
+
+        headings = {
+            "date": "Date",
+            "name": "Name",
+            "weight_kg": "Weight (kg)",
+            "bmi": "BMI",
+            "bmi_category": "Category",
+            "tdee": "Daily Calories"
+        }
+
+        for column in columns:
+            table.heading(
+                column,
+                text=headings[column]
+            )
+
+            table.column(
+                column,
+                width=140,
+                anchor="center"
+            )
+
+        for record in records:
+            table.insert(
+                "",
+                tk.END,
+                values=[
+                    record.get(column, "")
+                    for column in columns
+                ]
+            )
+
+        table.pack(
+            fill="both",
+            expand=True,
+            padx=10,
+            pady=10
+        )
+
+    def show_chart(self):
+
+        if not MATPLOTLIB_OK:
+            messagebox.showwarning(
+                "Chart Unavailable",
+                "Install matplotlib using: pip install matplotlib"
+            )
+            return
+
+        try:
+            records = read_history()
+
+        except (OSError, ValueError, csv.Error) as error:
+            messagebox.showerror(
+                "History Error",
+                str(error)
+            )
+            return
+
+        dates = []
+        bmi_values = []
+
+        for record in records:
+            try:
+                dates.append(
+                    datetime.strptime(
+                        record["date"],
+                        "%Y-%m-%d %H:%M:%S"
+                    )
+                )
+
+                bmi_values.append(
+                    float(record["bmi"])
+                )
+
+            except (ValueError, KeyError):
+                continue
+
+        if not dates:
+            messagebox.showinfo(
+                "No Data",
+                "There are no valid BMI records to display."
+            )
+            return
+
+        plt.figure(figsize=(9, 5))
+
+        plt.plot(
+            dates,
+            bmi_values,
+            marker="o"
+        )
+
+        plt.title("BMI History")
+        plt.xlabel("Date")
+        plt.ylabel("BMI")
+
+        plt.xticks(rotation=30)
+        plt.tight_layout()
+        plt.show()
+
+    def clear_form(self):
+
         self.name_var.set("")
         self.age_var.set("")
         self.gender_var.set("Female")
         self.height_var.set("")
-        self.height_unit_var.set("cm")
         self.weight_var.set("")
-        self.activity_var.set(list(ACTIVITY_LEVELS.keys())[1])
-        self.result_text.delete("1.0", "end")
-        self.status.config(text="Cleared.")
+        self.activity_var.set("Lightly Active")
 
-    def on_save(self):
-        ensure_data_dir()
-        try:
-            name, age, gender, height_m, height_cm, weight, activity = self._parse_inputs()
-        except Exception as e:
-            messagebox.showerror("Invalid Input", str(e))
-            return
+        self.result_text.delete(
+            "1.0",
+            tk.END
+        )
 
-        bmi = calculate_bmi(weight, height_m)
-        cat = bmi_category(bmi)
-        bmr = calculate_bmr(gender, weight, height_cm, age)
-        tdee = tdee_from_bmr(bmr, activity)
-        water_l = water_intake_liters(weight)
+        self.last_record = None
 
-        row = {
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "name": name,
-            "age": age,
-            "gender": gender,
-            "height_cm": round(height_cm, 1),
-            "weight_kg": round(weight, 1),
-            "bmi": round(bmi, 2),
-            "category": cat,
-            "bmr": round(bmr, 0),
-            "tdee": round(tdee, 0),
-            "water_l": round(water_l, 2),
-        }
+        self.status_var.set(
+            "Form cleared. Enter your details to begin again."
+        )
 
-        file_exists = os.path.exists(CSV_PATH)
-        with open(CSV_PATH, "a", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=list(row.keys()))
-            if not file_exists:
-                writer.writeheader()
-            writer.writerow(row)
-
-        messagebox.showinfo("Saved", f"Entry saved to {CSV_PATH}")
-        self.status.config(text=f"Saved to {CSV_PATH}")
-
-    def on_view_history(self):
-        if not os.path.exists(CSV_PATH):
-            messagebox.showinfo("No Data", "No history yet. Save an entry first.")
-            return
-
-        win = tk.Toplevel(self)
-        win.title("History")
-        win.geometry("900x360")
-
-        cols = ["timestamp", "name", "age", "gender", "height_cm", "weight_kg", "bmi", "category", "bmr", "tdee", "water_l"]
-        tree = ttk.Treeview(win, columns=cols, show="headings")
-        for c in cols:
-            tree.heading(c, text=c)
-            tree.column(c, width=100, anchor="center")
-        tree.pack(fill="both", expand=True)
-
-        with open(CSV_PATH, newline="", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for r in reader:
-                tree.insert("", "end", values=[r.get(c, "") for c in cols])
-
-    def on_show_chart(self):
-        if not MATPLOTLIB_OK:
-            messagebox.showerror("Matplotlib Missing", "Matplotlib not installed. Install via 'pip install matplotlib'.")
-            return
-        if not os.path.exists(CSV_PATH):
-            messagebox.showinfo("No Data", "No history yet. Save an entry first.")
-            return
-
-        timestamps = []
-        bmis = []
-        with open(CSV_PATH, newline="", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            for r in reader:
-                try:
-                    timestamps.append(datetime.strptime(r["timestamp"], "%Y-%m-%d %H:%M:%S"))
-                    bmis.append(float(r["bmi"]))
-                except Exception:
-                    pass
-
-        if not timestamps:
-            messagebox.showinfo("No Data", "No valid entries to plot.")
-            return
-
-        plt.figure()
-        plt.plot(timestamps, bmis, marker="o")
-        plt.title("BMI Trend Over Time")
-        plt.xlabel("Date")
-        plt.ylabel("BMI")
-        plt.tight_layout()
-        plt.show()
 
 if __name__ == "__main__":
-    ensure_data_dir()
+
+    create_data_folder()
+
     app = HealthTrackerApp()
     app.mainloop()
